@@ -1384,3 +1384,196 @@ fn a_lost_job_is_recorded_as_lost_in_its_file() {
     assert!(saved["ended_at"].is_string());
     assert_eq!(h.state(&id), "lost");
 }
+
+/// Runs `ptrack hook claude-code` with one event on stdin, in a private data folder.
+fn run_hook(h: &Home, event: &serde_json::Value) -> String {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ptrack"))
+        .args(["hook", "claude-code"])
+        .env("PTRACK_HOME", &h.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    write!(child.stdin.take().unwrap(), "{event}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "the hook must never fail");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn claude_code_hook_wraps_powershell_commands_without_pasting_them() {
+    let h = Home::new("hookps");
+    let command = "Start-Sleep 600; Write-Host 'it''s done'";
+    let out = run_hook(
+        &h,
+        &serde_json::json!({
+            "hook_event_name": "PreToolUse", "tool_name": "PowerShell", "session_id": "s1",
+            "tool_input": { "command": command, "run_in_background": true,
+                            "description": "Wait for the gate", "timeout": 5000 }
+        }),
+    );
+    let reply: serde_json::Value = serde_json::from_str(&out).expect("the hook replies with JSON");
+    let updated = &reply["hookSpecificOutput"]["updatedInput"];
+    let wrapped = updated["command"].as_str().unwrap();
+    assert!(
+        wrapped.starts_with("$env:PTRACK_PS_B64 = '"),
+        "the command travels in an environment variable: {wrapped}"
+    );
+    assert!(
+        wrapped.contains("$ptrackShell = (Get-Process -Id $PID).Path; & '"),
+        "{wrapped}"
+    );
+    assert!(wrapped.contains("-l 'Wait for the gate'"), "{wrapped}");
+    assert!(wrapped.contains("-NonInteractive -Command '"), "{wrapped}");
+    assert!(!wrapped.contains("-EncodedCommand"), "{wrapped}");
+    assert!(
+        !wrapped.contains("Start-Sleep"),
+        "the command must not appear as script text: {wrapped}"
+    );
+    // updatedInput replaces the whole tool input, so the other fields must survive.
+    assert_eq!(updated["run_in_background"], true);
+    assert_eq!(updated["timeout"], 5000);
+    assert!(reply.get("permissionDecision").is_none());
+    assert!(
+        reply["hookSpecificOutput"]
+            .get("permissionDecision")
+            .is_none()
+    );
+
+    // A short foreground PowerShell command is left alone, exactly like a Bash one.
+    let untouched = run_hook(
+        &h,
+        &serde_json::json!({
+            "hook_event_name": "PreToolUse", "tool_name": "PowerShell",
+            "tool_input": { "command": "Get-Date" }
+        }),
+    );
+    assert_eq!(untouched, "");
+}
+
+#[test]
+fn hook_status_tells_which_shell_tools_are_covered_and_install_fixes_it() {
+    let h = Home::new("hookstatus");
+    let config = h.0.join("claude-config");
+    let cwd = h.0.join("project");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let status = |extra: &[&str]| -> Output {
+        Command::new(env!("CARGO_BIN_EXE_ptrack"))
+            .args(["hook", "status"])
+            .args(extra)
+            .env("PTRACK_HOME", &h.0)
+            .env("CLAUDE_CONFIG_DIR", &config)
+            .current_dir(&cwd)
+            .output()
+            .unwrap()
+    };
+
+    // Nothing installed: exit 1 and say so.
+    let none = status(&[]);
+    assert_eq!(none.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&none.stdout).contains("No ptrack hook is installed"));
+
+    // The pre-0.8 install: matcher "Bash" only -> PowerShell is a blind spot, and it is named.
+    let old = serde_json::json!({ "hooks": { "PreToolUse": [ {
+        "matcher": "Bash",
+        "hooks": [ { "type": "command", "command": "\"/x/ptrack\" hook claude-code" } ]
+    } ] } });
+    std::fs::write(config.join("settings.json"), old.to_string()).unwrap();
+    let blind = status(&[]);
+    assert_eq!(blind.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&blind.stdout);
+    assert!(text.contains("Bash") && text.contains("covered"), "{text}");
+    assert!(
+        text.contains("PowerShell") && text.contains("NOT covered"),
+        "{text}"
+    );
+    let json: serde_json::Value = serde_json::from_slice(&status(&["--json"]).stdout).unwrap();
+    assert_eq!(json["installed"], true);
+    assert_eq!(json["covered"], serde_json::json!(["Bash"]));
+    assert_eq!(json["uncovered"], serde_json::json!(["PowerShell"]));
+
+    // Re-running install replaces the old entry with one that covers every shell tool.
+    let install = Command::new(env!("CARGO_BIN_EXE_ptrack"))
+        .args(["hook", "install", "--no-prompts"])
+        .env("PTRACK_HOME", &h.0)
+        .env("CLAUDE_CONFIG_DIR", &config)
+        .current_dir(&cwd)
+        .output()
+        .unwrap();
+    assert!(
+        install.status.success(),
+        "{}",
+        String::from_utf8_lossy(&install.stderr)
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(config.join("settings.json")).unwrap()).unwrap();
+    let entries = saved["hooks"]["PreToolUse"].as_array().unwrap();
+    assert_eq!(
+        entries.len(),
+        1,
+        "install replaces, it does not stack: {saved}"
+    );
+    assert_eq!(entries[0]["matcher"], "Bash|PowerShell");
+    let fixed = status(&[]);
+    assert_eq!(
+        fixed.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&fixed.stdout)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&status(&["--json"]).stdout).unwrap()["uncovered"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn require_is_zero_inside_a_ptrack_job_and_three_everywhere_else() {
+    let h = Home::new("require");
+    let exe = env!("CARGO_BIN_EXE_ptrack");
+    // These tests may themselves run under ptrack (the owner's hook wraps `cargo test`), so start from a clean env.
+    let outside = |env: &[(&str, &str)]| -> Output {
+        let mut cmd = Command::new(exe);
+        cmd.args(["require", "--quiet"])
+            .env("PTRACK_HOME", &h.0)
+            .env_remove("PTRACK_JOB_ID");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    };
+    assert_eq!(outside(&[]).status.code(), Some(3), "no job id at all");
+    assert_eq!(
+        outside(&[("PTRACK_JOB_ID", "zzzzzz")]).status.code(),
+        Some(3),
+        "an id naming no job"
+    );
+    assert_eq!(
+        outside(&[("PTRACK_JOB_ID", "../x")]).status.code(),
+        Some(3),
+        "an id that is not an id"
+    );
+
+    // Not quiet: it says how to fix it.
+    let said = Command::new(exe)
+        .arg("require")
+        .env("PTRACK_HOME", &h.0)
+        .env_remove("PTRACK_JOB_ID")
+        .output()
+        .unwrap();
+    assert_eq!(said.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&said.stderr);
+    assert!(stderr.contains("ptrack run --"), "{stderr}");
+
+    // Inside a real job the child gets PTRACK_JOB_ID, and the job file says it is running: exit 0.
+    let inside = h.ptrack(&["run", "--", exe, "require", "--quiet"]);
+    assert_eq!(
+        inside.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&inside.stderr)
+    );
+}

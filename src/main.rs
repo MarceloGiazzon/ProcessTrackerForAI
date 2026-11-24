@@ -41,7 +41,12 @@ USAGE
                                                 --allow-control (adds stop / pause / resume / rerun)
   ptrack hook install [--project] [--all] [--no-prompts]
                                                 make Claude Code run long commands through ptrack
+                                                (Bash and PowerShell: every shell tool is covered)
   ptrack hook uninstall [--project]             remove that hook again
+  ptrack hook status [--json]                   which shell tools the hook covers; exit 1 if one is
+                                                not (a long command started with it would be invisible)
+  ptrack require [--quiet]                      exit 0 inside a ptrack job, 3 outside: put it at the top
+                                                of a long script so an untracked start fails at once
   ptrack notify [on|off|min-seconds N|test]     desktop notification when a job ends
                                                 (off by default; only jobs >= 30 s)
   ptrack config [heartbeat-seconds N]           show or change settings: while a job prints nothing,
@@ -163,6 +168,18 @@ fn dispatch(mut args: VecDeque<String>) -> Result<i32, String> {
             p.no_more()?;
             commands::wait(id.as_deref(), timeout, lines)
         }
+        "require" => {
+            let mut p = Parser::new(args);
+            let mut quiet = false;
+            while let Some(a) = p.next_flag()? {
+                match a.as_str() {
+                    "--quiet" | "-q" => quiet = true,
+                    _ => return Err(unknown(&a)),
+                }
+            }
+            p.no_more()?;
+            commands::require(quiet)
+        }
         "stop" | "kill" => {
             let mut p = Parser::new(args);
             let mut grace = supervise::DEFAULT_GRACE_MS / 1000;
@@ -260,12 +277,13 @@ fn dispatch(mut args: VecDeque<String>) -> Result<i32, String> {
         "hook" => {
             let what = args.pop_front().unwrap_or_default();
             let mut p = Parser::new(args);
-            let (mut project, mut all, mut prompts) = (false, false, true);
+            let (mut project, mut all, mut prompts, mut json) = (false, false, true, false);
             while let Some(a) = p.next_flag()? {
                 match a.as_str() {
                     "--project" => project = true,
                     "--all" => all = true,
                     "--no-prompts" => prompts = false,
+                    "--json" => json = true,
                     _ => return Err(unknown(&a)),
                 }
             }
@@ -279,7 +297,8 @@ fn dispatch(mut args: VecDeque<String>) -> Result<i32, String> {
                     record_prompts: prompts,
                 }),
                 "uninstall" => hook::uninstall(project),
-                _ => Err("usage: ptrack hook install|uninstall [--project]".into()),
+                "status" => hook::status(json),
+                _ => Err("usage: ptrack hook install|uninstall|status [--project] [--json]".into()),
             }
         }
         "help" | "--help" | "-h" => {

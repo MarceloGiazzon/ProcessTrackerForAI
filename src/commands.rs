@@ -32,7 +32,11 @@ migrations) through `ptrack`:
   prints the last 20 lines only if the job failed.
 - In the foreground with little output: `ptrack run -q -- <command>`. It prints one summary line,
   plus the last lines on failure.
-- To stop a job: `ptrack stop <id>`.
+- To stop a job: `ptrack stop <id>`. Never kill its processes yourself.
+- Start every long command from a tool ptrack tracks (`ptrack hook status` lists them). A long run
+  started from any other tool is invisible to the user, and dies silently when your session ends.
+  Right after starting one, `ptrack list` must show it; if it does not, stop it and start it again
+  properly. A monitor of your own ends with your session; a ptrack job does not.
 - Add `--tag \"<tag>\"` to group related jobs; `ptrack list --tag \"<tag>\"` shows only those.
 - After starting a job, end your reply with one line telling the user how to follow it, e.g.
   `ptrack job <id>: follow with \"ptrack tail <id> -f\", or open \"ptrack ui --job <id>\".`
@@ -337,6 +341,31 @@ pub fn wait(id: Option<&str>, timeout_s: Option<u64>, lines: Option<usize>) -> C
         (_, Some(c)) if c != 0 => c,
         _ => 1,
     })
+}
+
+/// `ptrack require [--quiet]`: exit 0 when this process runs inside a live ptrack job (ptrack hands every job's child
+/// `PTRACK_JOB_ID`), exit 3 when it does not. For the first lines of a project's long-run scripts and wrappers, so an
+/// untracked start fails at once and loudly instead of running where nobody can see it, follow it, stop it, or be told
+/// that it died. It works whatever tool or terminal started the process, so it still holds when a hook is missing,
+/// mis-wired or does not know a tool. It reads the job file (the id must name a job that is still active), so a stale
+/// or copied `PTRACK_JOB_ID` is not enough.
+pub fn require(quiet: bool) -> CmdResult {
+    let tracked = std::env::var("PTRACK_JOB_ID")
+        .ok()
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()))
+        .and_then(|id| Job::load(&id).ok())
+        .is_some_and(|j| j.effective_state().is_active());
+    if tracked {
+        return Ok(0);
+    }
+    if !quiet {
+        eprintln!(
+            "ptrack: this process is not a ptrack job, so nobody can follow it, stop it, or be told that it died.\n\
+             Start it as one: ptrack run -- <command>   (inside Claude Code the hook does that for background and\n\
+             long commands, from the Bash tool and the PowerShell tool; check with: ptrack hook status)"
+        );
+    }
+    Ok(3)
 }
 
 pub fn stop(id: &str, grace_ms: u64) -> CmdResult {

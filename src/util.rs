@@ -233,6 +233,38 @@ pub fn tail_bytes(path: &Path, max_bytes: u64) -> std::io::Result<(String, bool)
     Ok((String::from_utf8_lossy(&window[skip..]).into_owned(), true))
 }
 
+/// Standard base64 (RFC 4648, with padding), std only: how a command reaches PowerShell without its text ever being
+/// pasted into script source (no quoting to get wrong).
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        out.push(char::from(ALPHABET[(n >> 18) as usize & 63]));
+        out.push(char::from(ALPHABET[(n >> 12) as usize & 63]));
+        out.push(if chunk.len() > 1 {
+            char::from(ALPHABET[(n >> 6) as usize & 63])
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            char::from(ALPHABET[n as usize & 63])
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// A script as UTF-16 little-endian, base64-encoded: what PowerShell's `[Text.Encoding]::Unicode` and
+/// `[Convert]::FromBase64String` decode again (the hook's wrapper uses it; see `wrap_powershell`).
+pub fn powershell_encoded(script: &str) -> String {
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    base64(&bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -307,6 +339,29 @@ mod tests {
         let (text, cut) = tail_of("é\nok\n".as_bytes(), 4);
         assert_eq!((text.as_str(), cut), ("ok\n", true));
         assert!(!text.contains('\u{fffd}'));
+    }
+
+    #[test]
+    fn base64_matches_the_rfc_4648_vectors() {
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), encoded, "{plain:?}");
+        }
+    }
+
+    #[test]
+    fn powershell_encoded_is_utf16_le_base64() {
+        // "Get-Date" in UTF-16LE is 47 00 65 00 74 00 2d 00 44 00 61 00 74 00 65 00.
+        assert_eq!(powershell_encoded("Get-Date"), "RwBlAHQALQBEAGEAdABlAA==");
+        // Non-ASCII survives: "é" is U+00E9 -> e9 00 -> "6QA=".
+        assert_eq!(powershell_encoded("é"), "6QA=");
     }
 
     #[test]

@@ -22,12 +22,12 @@ Key idea: **one JSON file per job** (`<home>/jobs/<id>.json`) plus one log file
 | `src/cpu.rs` | CPU time of a whole process tree on Linux/macOS from per-process samples (unit-tested everywhere) |
 | `src/config.rs` | `<home>/config.json` settings; `ptrack config` |
 | `src/job.rs` | The `Job` record, its file paths, atomic save/load, `effective_state()` (running/paused/lost logic), `resolve()` (id prefix lookup) |
-| `src/commands.rs` | `list`, `status`, `tail`, `wait`, `stop`, `pause`, `resume`, `prune`, plus shared helpers `to_json`, `visible_jobs`, `stop_job`, `pause_job`, `resume_job` |
+| `src/commands.rs` | `list`, `status`, `tail`, `wait`, `require`, `stop`, `pause`, `resume`, `prune`, plus shared helpers `to_json`, `visible_jobs`, `stop_job`, `pause_job`, `resume_job` |
 | `src/platform/windows.rs` | Job Objects, Ctrl+Break, suspend/resume, detached spawn, PATHEXT lookup |
 | `src/platform/unix.rs` | Process groups, signals, detached spawn (setsid) |
 | `src/web.rs` + `src/ui.html` | `ptrack ui`: localhost HTTP server (std only) and the one-page dashboard |
 | `src/mcp.rs` | `ptrack mcp`: MCP server over stdio (JSON-RPC, hand-written) |
-| `src/hook.rs` | `ptrack hook ...`: Claude Code hook handler, plus install/uninstall into settings.json |
+| `src/hook.rs` | `ptrack hook ...`: Claude Code hook handler (wraps Bash AND PowerShell tool calls), `status` (which shell tools are covered), plus install/uninstall into settings.json |
 | `src/util.rs` | Time formatting, ids, tokens, text cleanup, `last_lines` |
 | `tests/cli.rs` | End-to-end tests that run the real binary with a private `PTRACK_HOME` |
 
@@ -67,6 +67,14 @@ Key idea: **one JSON file per job** (`<home>/jobs/<id>.json`) plus one log file
    because behaviour intentionally changed, say so in the commit message.
 9. **Match the surrounding style:** small functions, comments that explain *why*, no `unwrap()`
    on anything that comes from the user or the file system (tests may unwrap).
+
+10. **Every shell tool is covered.** `SHELL_TOOLS` in `src/hook.rs` lists every Claude Code tool that can start
+    a process. The matcher `install` writes, the wrapping, and `ptrack hook status` all derive from it. A tool
+    missing from that list is a blind spot, which is the one thing ptrack exists to prevent (2026-11-24: a one-hour
+    gate started with the PowerShell tool was invisible and died with the session). Never narrow the matcher; when
+    Claude Code gains another shell tool, add it there and add a test. The PowerShell wrapper passes the command as
+    base64 in an environment variable and never as `-EncodedCommand` (Windows PowerShell 5.1 then prints a CLIXML
+    block on stderr); keep it that way and keep the real-shell check in mind, since unit tests only see the string.
 
 ## How to check your work
 

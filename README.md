@@ -308,7 +308,10 @@ ptrack hook install            # for all your projects (~/.claude/settings.json)
 ptrack hook install --project  # only this project (.claude/settings.local.json)
 ```
 
-Restart Claude Code afterwards. From then on:
+Restart Claude Code afterwards. The hook covers **every shell tool** the agent can start a process
+with: **Bash and PowerShell**. A tool the hook does not know is a blind spot: a long run started
+with it is invisible to you. (Older installs covered Bash only: run `ptrack hook install` again,
+restart Claude Code, then check with `ptrack hook status`.) From then on:
 
 - **Long-running commands** (builds, tests, installs, servers, Docker, and similar) and **every
   background command** run through ptrack automatically. Claude sees the same output and exit code
@@ -339,6 +342,38 @@ against the *rewritten* command, so an allow rule such as `Bash(npm test:*)` no 
 wrapped `npm test`. In the default permission mode, Claude Code will ask you before running it.
 Auto mode and bypass mode are not affected.
 
+## Making it impossible to be blind (for projects)
+
+ptrack exists so that no long process is ever blind. A sentence in an instructions file does not
+guarantee that: an agent can forget it, or reach for a tool the hook does not know. So enforce it
+in layers, each one catching what the others miss:
+
+1. **Cover every shell tool.** `ptrack hook install` registers the hook for Bash *and* PowerShell.
+   `ptrack hook status` says which tools are covered and exits 1 when one is not (add `--json` for
+   scripts). Run it at session start or in CI, so a blind spot is found by a check, not by accident.
+2. **Make the project's own entry point refuse an untracked start.** `ptrack require` exits 0
+   inside a ptrack job and 3 outside one. Put it first in your long scripts, or in the one runner
+   they all go through:
+
+   ```sh
+   ptrack require || exit 3                                   # sh
+   ```
+   ```powershell
+   ptrack require; if ($LASTEXITCODE -ne 0) { exit 3 }        # PowerShell
+   ```
+
+   It asks the job file (the job must exist and still be active), not the tool that started the
+   script, so it holds for a tool the hook has never heard of, a missing hook, a terminal or a
+   scheduler. To nag agents but not people, apply it only when the agent's own variable is set
+   (`CLAUDECODE` inside Claude Code).
+3. **Tell the agent, and start every session informed.** `ptrack instructions` prints the rule for
+   your instructions file. A session-start hook can print `ptrack list` (what is running right now,
+   and for how long it has been quiet) and `ptrack hook status`.
+
+The hook itself only ever wraps a command; it never allows or refuses one, so the refusal belongs
+in layer 2 or in your own hook. Foreground commands the hook does not recognise as long are not
+wrapped either (unless you install with `--all`): layer 2 is what covers those.
+
 ## Who started each job
 
 ptrack works out which agent started a job from the variables agents set for the commands they
@@ -365,6 +400,8 @@ agent (Aider, for example), use `--agent` / `--session`, or set the `PTRACK_AGEN
 | `ptrack mcp [--allow-control]` | MCP server over stdio for AI agents. |
 | `ptrack hook install [--project] [--all] [--no-prompts]` | Claude Code hook: long commands run through ptrack automatically. |
 | `ptrack hook uninstall [--project]` | Removes the hook. |
+| `ptrack hook status [--json]` | Which shell tools (Bash, PowerShell) the installed hook covers. Exits 1 if one is not covered or no hook is installed. |
+| `ptrack require [--quiet]` | Exits 0 inside a ptrack job, 3 outside: a guard for the top of a long script. |
 | `ptrack notify [on\|off\|min-seconds N\|test]` | Desktop notification when a job ends. |
 | `ptrack notify webhook URL\|off`, `ptrack notify webhook-format json\|text` | Also POST each finished job to a web address. |
 | `ptrack config [heartbeat-seconds N]` | Shows or changes settings: how often heartbeat lines go into the log of a silent job (default 30 s, 0 = off). |
