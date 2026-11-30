@@ -386,14 +386,22 @@ fn hook_links_to_a_running_dashboard() {
         .and_then(|rest| rest.split('.').next())
         .unwrap();
     let link = with_link
-        .split("Watch it in your browser: ")
+        .split("View running ptrack jobs: ")
         .nth(1)
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap();
-    let base = link.rsplit_once(&format!("&job={id}")).unwrap().0;
     assert!(
-        with_link.contains(&format!("Watch it in your browser: {base}&job={id} ")),
+        !link.contains("&job=") && with_link.contains(&format!("ptrack tail {id} -f")),
+        "overview link should not focus one job and terminal hint should be available: {with_link}"
+    );
+    assert!(
+        with_link.contains(&format!("View running ptrack jobs: {link} ")),
         "{with_link}"
+    );
+    let base = link.to_string();
+    assert!(
+        hint().contains(&format!("View running ptrack jobs: {base} ")),
+        "each job should use the same overview URL"
     );
     #[cfg(unix)]
     {
@@ -409,7 +417,7 @@ fn hook_links_to_a_running_dashboard() {
     let again = h.ptrack(&["ui", "--no-open"]);
     let again = String::from_utf8_lossy(&again.stdout).to_string();
     assert!(
-        again.contains("already running") && again.contains(base),
+        again.contains("already running") && again.contains(base.as_str()),
         "{again}"
     );
 
@@ -864,7 +872,7 @@ fn claude_code_hook_wraps_long_commands_and_links_prompts() {
         .unwrap();
     assert!(
         hint.contains(&format!("ptrack tail {id} -f"))
-            && (hint.contains(&format!("&job={id}"))
+            && (hint.contains("View running ptrack jobs: http://127.0.0.1:")
                 || hint.contains(&format!("ptrack ui --job {id}"))),
         "{hint}"
     );

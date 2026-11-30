@@ -317,14 +317,15 @@ restart Claude Code, then check with `ptrack hook status`.) From then on:
   background command** run through ptrack automatically. Claude sees the same output and exit code
   as before, plus one `[ptrack]` line at the start and one at the end.
 - **You see how to follow each job** as soon as it starts. Claude Code shows a message from the
-  hook itself, so it appears even if Claude doesn't mention the job. With the dashboard open
-  (`ptrack ui`), it is a link you can click:
+  hook itself, so it appears even if Claude doesn't mention the job. The hook links to the same
+  all-jobs overview each time:
 
-  > This command runs as ptrack job k3f9a2. Watch it in your browser:
-  > http://127.0.0.1:7381/#t=…&job=k3f9a2 (or run "ptrack tail k3f9a2 -f" in a terminal).
+  > This command runs as ptrack job k3f9a2. View running ptrack jobs:
+  > http://127.0.0.1:7381/#t=… (or run "ptrack tail k3f9a2 -f" in a terminal).
 
-  If no dashboard is running, ptrack starts one automatically in the background and
-  then shows this same clickable link. If startup fails, it names the commands instead:
+  If no dashboard is running, ptrack starts one automatically in the background and shows its
+  link. It uses port 7381 by default, falling back to an available port if needed. If startup
+  fails, it names the commands instead:
 
   > This command runs as ptrack job k3f9a2. To watch it live, run "ptrack tail k3f9a2 -f" in a
   > terminal, or open it in your browser with "ptrack ui --job k3f9a2".

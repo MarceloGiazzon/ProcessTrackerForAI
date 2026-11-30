@@ -333,16 +333,11 @@ pub fn running_url() -> Option<String> {
     Some(format!("http://127.0.0.1:{port}/#t={token}"))
 }
 
-/// A link that opens the running dashboard on one job, if a dashboard runs.
-pub fn job_url(id: &str) -> Option<String> {
-    running_url().map(|url| format!("{url}&job={id}"))
-}
-
-/// Returns a link to one job, starting the dashboard if needed.
+/// Returns the all-jobs dashboard link, starting the dashboard if needed.
 /// The UI is detached and opens no browser; the hook only gives the user
 /// the real, tokenized URL once the local server is ready.
-pub fn ensure_job_url(id: &str) -> Option<String> {
-    if let Some(url) = job_url(id) {
+pub fn ensure_dashboard_url() -> Option<String> {
+    if let Some(url) = running_url() {
         return Some(url);
     }
 
@@ -355,7 +350,7 @@ pub fn ensure_job_url(id: &str) -> Option<String> {
 
     for _ in 0..30 {
         thread::sleep(Duration::from_millis(100));
-        if let Some(url) = job_url(id) {
+        if let Some(url) = running_url() {
             return Some(url);
         }
     }
