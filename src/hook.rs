@@ -240,7 +240,7 @@ fn program_name(word: &str) -> String {
 /// "PreToolUse:Bash says:" prefix, so it is a plain sentence, not a list.
 /// With a dashboard open, it leads with a link people can just click.
 pub fn follow_hint(id: &str) -> String {
-    match crate::web::job_url(id) {
+    match crate::web::ensure_job_url(id) {
         Some(url) => format!(
             "This command runs as ptrack job {id}. Watch it in your browser: {url} \
              (or run \"ptrack tail {id} -f\" in a terminal)."

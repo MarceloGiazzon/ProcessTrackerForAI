@@ -338,6 +338,30 @@ pub fn job_url(id: &str) -> Option<String> {
     running_url().map(|url| format!("{url}&job={id}"))
 }
 
+/// Returns a link to one job, starting the dashboard if needed.
+/// The UI is detached and opens no browser; the hook only gives the user
+/// the real, tokenized URL once the local server is ready.
+pub fn ensure_job_url(id: &str) -> Option<String> {
+    if let Some(url) = job_url(id) {
+        return Some(url);
+    }
+
+    let exe = std::env::current_exe().ok()?;
+    let args = [
+        std::ffi::OsString::from("ui"),
+        std::ffi::OsString::from("--no-open"),
+    ];
+    platform::spawn_detached(&exe, &args).ok()?;
+
+    for _ in 0..30 {
+        thread::sleep(Duration::from_millis(100));
+        if let Some(url) = job_url(id) {
+            return Some(url);
+        }
+    }
+    None
+}
+
 fn open_browser(url: &str) {
     use std::process::{Command, Stdio};
     #[cfg(windows)]

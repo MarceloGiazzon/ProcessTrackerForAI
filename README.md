@@ -323,7 +323,8 @@ restart Claude Code, then check with `ptrack hook status`.) From then on:
   > This command runs as ptrack job k3f9a2. Watch it in your browser:
   > http://127.0.0.1:7381/#t=…&job=k3f9a2 (or run "ptrack tail k3f9a2 -f" in a terminal).
 
-  Without the dashboard, it names the commands instead:
+  If no dashboard is running, ptrack starts one automatically in the background and
+  then shows this same clickable link. If startup fails, it names the commands instead:
 
   > This command runs as ptrack job k3f9a2. To watch it live, run "ptrack tail k3f9a2 -f" in a
   > terminal, or open it in your browser with "ptrack ui --job k3f9a2".

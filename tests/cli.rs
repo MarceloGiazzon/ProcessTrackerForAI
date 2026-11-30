@@ -67,6 +67,23 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
+        if let Ok(data) = std::fs::read(self.0.join("ui.json")) {
+            if let Ok(state) = serde_json::from_slice::<serde_json::Value>(&data) {
+                if let Some(pid) = state["pid"].as_u64() {
+                    #[cfg(windows)]
+                    let _ = Command::new("taskkill")
+                        .args(["/T", "/F", "/PID", &pid.to_string()])
+                        .status();
+                    #[cfg(unix)]
+                    {
+                        let _ = Command::new("kill")
+                            .arg("-TERM")
+                            .arg(pid.to_string())
+                            .status();
+                    }
+                }
+            }
+        }
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -338,7 +355,7 @@ fn ui_can_open_on_one_job() {
 
 #[test]
 fn hook_links_to_a_running_dashboard() {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::Write;
     use std::process::Stdio;
 
     let h = Home::new("hooklink");
@@ -359,29 +376,21 @@ fn hook_links_to_a_running_dashboard() {
         let reply: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         reply["systemMessage"].as_str().unwrap().to_string()
     };
-    assert!(
-        hint().contains("open it in your browser with \"ptrack ui --job "),
-        "no dashboard yet: the command, not a link"
-    );
-
-    let mut ui = Command::new(env!("CARGO_BIN_EXE_ptrack"))
-        .args(["ui", "--no-open", "--port", "0"])
-        .env("PTRACK_HOME", &h.0)
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // Keep the reader alive: a closed pipe would make the server's next
-    // `println!` panic.
-    let mut ui_out = BufReader::new(ui.stdout.take().unwrap());
-    let mut first = String::new();
-    ui_out.read_line(&mut first).unwrap();
-    let base = first.trim().rsplit(' ').next().unwrap().to_string();
-
     let with_link = hint();
+    assert!(
+        with_link.contains("http://127.0.0.1:") && with_link.contains("#t="),
+        "hook should start the dashboard and return a real link: {with_link}"
+    );
     let id = with_link
         .strip_prefix("This command runs as ptrack job ")
         .and_then(|rest| rest.split('.').next())
         .unwrap();
+    let link = with_link
+        .split("Watch it in your browser: ")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap();
+    let base = link.rsplit_once(&format!("&job={id}")).unwrap().0;
     assert!(
         with_link.contains(&format!("Watch it in your browser: {base}&job={id} ")),
         "{with_link}"
@@ -400,18 +409,30 @@ fn hook_links_to_a_running_dashboard() {
     let again = h.ptrack(&["ui", "--no-open"]);
     let again = String::from_utf8_lossy(&again.stdout).to_string();
     assert!(
-        again.contains("already running") && again.contains(&base),
+        again.contains("already running") && again.contains(base),
         "{again}"
     );
 
     // Closed with Ctrl+C or killed: ui.json stays, but is not trusted.
-    let _ = ui.kill();
-    let _ = ui.wait();
-    drop(ui_out);
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(h.0.join("ui.json")).unwrap()).unwrap();
+    let pid = state["pid"].as_u64().unwrap();
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .status();
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .arg("-TERM")
+            .arg(pid.to_string())
+            .status();
+    }
+    sleep(Duration::from_millis(100));
     assert!(h.0.join("ui.json").exists());
     assert!(
-        !hint().contains("http://"),
-        "no link to a dashboard that is gone"
+        hint().contains("http://127.0.0.1:") && hint().contains("#t="),
+        "hook should recover by starting a dashboard again"
     );
 }
 
@@ -843,7 +864,8 @@ fn claude_code_hook_wraps_long_commands_and_links_prompts() {
         .unwrap();
     assert!(
         hint.contains(&format!("ptrack tail {id} -f"))
-            && hint.contains(&format!("ptrack ui --job {id}")),
+            && (hint.contains(&format!("&job={id}"))
+                || hint.contains(&format!("ptrack ui --job {id}"))),
         "{hint}"
     );
     assert!(
